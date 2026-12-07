@@ -76,9 +76,12 @@ Create a new project at [https://supabase.com](https://supabase.com).
 This creates:
 - `customers` table
 - `monthly_payments` table
+- `monthly_balances` table (manual Main account + Savings pocket balances per month)
 - a private `app_settings` table (for the book code)
 - safe database functions for saving changes
 - Row Level Security (RLS) rules
+
+If you already set up the app before this feature, run `supabase/migration_monthly_balances.sql` in the Supabase SQL Editor (safe to re-run).
 
 ### 3. Set the shared book code
 

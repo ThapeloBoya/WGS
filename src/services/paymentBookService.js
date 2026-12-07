@@ -139,6 +139,48 @@ export async function addCustomerToMonth(customerId, month, year) {
   if (error) throw error;
 }
 
+export async function fetchMonthBalance(month, year) {
+  const { data, error } = await supabase
+    .from('monthly_balances')
+    .select('payment_month, payment_year, amount, savings_amount, updated_at')
+    .eq('payment_month', month)
+    .eq('payment_year', year)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+
+  return {
+    month: data.payment_month,
+    year: data.payment_year,
+    amount: data.amount === null || data.amount === undefined ? null : Number(data.amount),
+    savingsAmount: data.savings_amount === null || data.savings_amount === undefined ? null : Number(data.savings_amount),
+    updatedAt: data.updated_at,
+  };
+}
+
+export async function saveMonthlyAccountBalance(month, year, balanceType, amount) {
+  const { data, error } = await supabase.rpc('set_monthly_account_balance', {
+    p_month: month,
+    p_year: year,
+    p_balance_type: balanceType,
+    p_amount: amount,
+    p_access_code: code(),
+  });
+  if (error) throw error;
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) throw new Error('No balance was saved.');
+
+  return {
+    month: row.payment_month,
+    year: row.payment_year,
+    amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
+    savingsAmount: row.savings_amount === null || row.savings_amount === undefined ? null : Number(row.savings_amount),
+    updatedAt: row.updated_at,
+  };
+}
+
 export function isInvalidCodeError(err) {
   const msg = (err?.message || '').toLowerCase();
   return msg.includes('invalid book code');

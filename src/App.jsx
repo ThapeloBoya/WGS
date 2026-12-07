@@ -28,6 +28,8 @@ import {
   renameCustomer,
   setCustomerActive,
   addCustomerToMonth,
+  fetchMonthBalance,
+  saveMonthlyAccountBalance,
   isInvalidCodeError,
 } from './services/paymentBookService';
 
@@ -41,6 +43,31 @@ function formatSavedTime(value) {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatZAR(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return 'R 0.00';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  const [whole, cents] = abs.toFixed(2).split('.');
+  const withCommas = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}R ${withCommas}.${cents}`;
+}
+
+function parseBalanceInput(raw) {
+  const cleaned = String(raw ?? '')
+    .replace(/[Rr\s,]/g, '')
+    .trim();
+  if (!cleaned) return { error: 'Enter an amount.' };
+  if (!/^\d+(\.\d{0,2})?$/.test(cleaned)) {
+    return { error: 'Enter a valid amount (numbers only, up to 2 decimals).' };
+  }
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return { error: 'Enter a valid amount.' };
+  if (value < 0) return { error: 'Amount cannot be negative.' };
+  if (value > 999999999.99) return { error: 'Amount is too large.' };
+  return { value: Math.round(value * 100) / 100 };
 }
 
 function MessageBox({ tone = 'error', children }) {
@@ -127,7 +154,19 @@ export default function App() {
   const undoRef = useRef(null);
   const rowsRef = useRef([]);
 
+  // Monthly money balances (manual, per month; independently editable)
+  const [balance, setBalance] = useState(null); // { month, year, amount, savingsAmount, updatedAt } | null
+  const [balanceLoading, setBalanceLoading] = useState(false);
+  const [balanceError, setBalanceError] = useState('');
+  const [balanceTab, setBalanceTab] = useState('main'); // main | savings
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
+  const [balanceInput, setBalanceInput] = useState('');
+  const [balanceSaving, setBalanceSaving] = useState(false);
+  const [balanceModalError, setBalanceModalError] = useState('');
+  const [balanceMessage, setBalanceMessage] = useState('');
+
   const monthOptions = useMemo(() => buildMonthOptions({ startYear: 2024, startMonth: 1, monthsAhead: 6 }), []);
+  const monthRequestRef = useRef('');
 
   const clearUndoTimer = () => {
     if (undoTimerRef.current) {
@@ -179,31 +218,63 @@ export default function App() {
   }, [monthPickerOpen]);
 
   const loadMonth = async (month, year) => {
+    const requestKey = `${year}-${month}`;
+    monthRequestRef.current = requestKey;
     if (!isSupabaseConfigured) {
       setLoading(false);
+      setBalanceLoading(false);
       setRows([]);
+      setBalance(null);
       return;
     }
     setLoading(true);
     setLoadError('');
     setRowError('');
+    setBalanceLoading(true);
+    setBalanceError('');
+    setBalanceMessage('');
+    setBalance(null);
     try {
       await ensureMonthRecords(month, year);
-      const data = await fetchMonthPayments(month, year);
+      const [data, balanceData] = await Promise.all([
+        fetchMonthPayments(month, year),
+        fetchMonthBalance(month, year).catch((err) => {
+          console.error('Error loading balance:', err);
+          return { __error: err?.message || true };
+        }),
+      ]);
+      if (monthRequestRef.current !== requestKey) return;
       setRows(data);
+      if (balanceData && balanceData.__error) {
+        setBalanceError('Could not load the account balance for this month.');
+        setBalance(null);
+      } else {
+        setBalance(balanceData);
+      }
     } catch (err) {
       console.error('Load month failed:', err);
       try {
-        const data = await fetchMonthPayments(month, year);
+        const [data, balanceData] = await Promise.all([
+          fetchMonthPayments(month, year),
+          fetchMonthBalance(month, year).catch(() => null),
+        ]);
+        if (monthRequestRef.current !== requestKey) return;
         setRows(data);
+        setBalance(balanceData && !balanceData.__error ? balanceData : null);
         if (data.length === 0) {
           setLoadError('Could not set up this month. Please check your connection and try again.');
         }
       } catch (innerErr) {
+        if (monthRequestRef.current !== requestKey) return;
         setLoadError(innerErr?.message || err?.message || 'Could not load this month.');
+        setRows([]);
+        setBalance(null);
       }
     } finally {
-      setLoading(false);
+      if (monthRequestRef.current === requestKey) {
+        setLoading(false);
+        setBalanceLoading(false);
+      }
     }
   };
 
@@ -226,6 +297,70 @@ export default function App() {
     loadCustomers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const getActiveBalanceValue = (tab = balanceTab) => {
+    if (!balance) return null;
+    return tab === 'savings' ? balance.savingsAmount : balance.amount;
+  };
+
+  const balanceTabLabel = (tab) => (tab === 'savings' ? 'Savings pocket' : 'Main account');
+
+  const openBalanceModal = () => {
+    const current = getActiveBalanceValue(balanceTab);
+    setBalanceMessage('');
+    setBalanceError('');
+    setBalanceModalError('');
+    setBalanceInput(current === null || current === undefined ? '' : String(current));
+    setBalanceModalOpen(true);
+  };
+
+  const closeBalanceModal = () => {
+    if (balanceSaving) return;
+    setBalanceModalOpen(false);
+    setBalanceModalError('');
+  };
+
+  const submitBalanceSave = async (amountValue, month, year, balanceType) => {
+    setBalanceSaving(true);
+    setBalanceModalError('');
+    setBalanceMessage('');
+    try {
+      const saved = await saveMonthlyAccountBalance(month, year, balanceType, amountValue);
+      if (monthRequestRef.current === `${year}-${month}`) {
+        setBalance(saved);
+        setBalanceMessage(`${balanceTabLabel(balanceType)} balance saved.`);
+      }
+      setBalanceModalOpen(false);
+    } catch (err) {
+      console.error('Save balance failed:', err);
+      if (isInvalidCodeError(err)) {
+        clearBookCode();
+        setBalanceModalOpen(false);
+        askForCode('Enter the book code to save this balance.', () => {
+          // Re-open with the same amount and retry after code is verified.
+          setBalanceInput(String(amountValue));
+          setBalanceModalOpen(true);
+          setTimeout(() => {
+            submitBalanceSave(amountValue, month, year, balanceType);
+          }, 0);
+        });
+        return;
+      }
+      const msg = err?.message || 'Could not save the balance. Please check your connection and try again.';
+      setBalanceModalError(`Could not save the balance. ${msg}`);
+    } finally {
+      setBalanceSaving(false);
+    }
+  };
+
+  const handleSaveBalance = async () => {
+    const parsed = parseBalanceInput(balanceInput);
+    if (parsed.error) {
+      setBalanceModalError(parsed.error);
+      return;
+    }
+    await submitBalanceSave(parsed.value, selected.month, selected.year, balanceTab);
+  };
 
   const stats = useMemo(() => {
     const activeRows = rows.filter((r) => r.customerIsActive);
@@ -415,6 +550,9 @@ export default function App() {
     clearUndoTimer();
     setUndo(null);
     setRowError('');
+    setBalanceModalOpen(false);
+    setBalanceModalError('');
+    setBalanceMessage('');
     setSelected(next);
     try {
       localStorage.setItem(SELECTED_MONTH_STORAGE_KEY, monthKey(next.month, next.year));
@@ -664,6 +802,98 @@ export default function App() {
           </div>
         </header>
 
+        {/* Money overview */}
+        <section className="mb-4 rounded-xl border border-stone-200/80 bg-white/90 px-4 py-3 shadow-[0_1px_2px_rgba(45,55,45,0.03)] sm:px-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-stone-500">Money overview</p>
+            </div>
+          </div>
+
+          <div className="mt-3 flex items-center gap-1.5" role="tablist" aria-label="Money balances">
+            {[
+              { key: 'main', label: 'Main account' },
+              { key: 'savings', label: 'Savings pocket' },
+            ].map((tab) => {
+              const active = balanceTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    setBalanceTab(tab.key);
+                    setBalanceMessage('');
+                    setBalanceModalError('');
+                  }}
+                  className={`inline-flex min-h-[36px] items-center rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-[#2f6b4f] text-white'
+                      : 'bg-stone-100 text-stone-600 hover:bg-stone-200 hover:text-stone-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 rounded-lg border border-stone-200 bg-stone-50/70 px-3.5 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+  
+                {balanceLoading ? (
+                  <p className="mt-1 text-sm text-stone-500">Loading balance...</p>
+                ) : getActiveBalanceValue(balanceTab) !== null && getActiveBalanceValue(balanceTab) !== undefined ? (
+                  <p className="mt-1 text-xl font-semibold tracking-tight text-stone-900 sm:text-2xl">
+                    {formatZAR(getActiveBalanceValue(balanceTab))}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-sm font-medium text-stone-500">Balance not set</p>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={openBalanceModal}
+                disabled={balanceLoading}
+                className="inline-flex min-h-[40px] flex-shrink-0 items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-medium text-stone-700 shadow-sm hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f6b4f]/30 disabled:cursor-not-allowed disabled:opacity-60"
+                aria-label={getActiveBalanceValue(balanceTab) !== null && getActiveBalanceValue(balanceTab) !== undefined ? `Edit ${balanceTabLabel(balanceTab).toLowerCase()} balance` : `Add ${balanceTabLabel(balanceTab).toLowerCase()} balance`}
+                title={getActiveBalanceValue(balanceTab) !== null && getActiveBalanceValue(balanceTab) !== undefined ? 'Edit balance' : 'Add balance'}
+              >
+                <Pencil className="h-4 w-4 text-[#2f6b4f]" />
+                <span>{getActiveBalanceValue(balanceTab) !== null && getActiveBalanceValue(balanceTab) !== undefined ? 'Edit' : 'Add balance'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-stone-200 pt-3">
+            <div>
+              <p className="text-sm font-medium text-stone-700">Combined money</p>
+              <p className="text-xs text-stone-500">
+                {balance?.amount == null && balance?.savingsAmount == null
+                  ? 'Both balances not set yet'
+                  : balance?.amount == null
+                    ? 'Main account not set (treated as R 0.00)'
+                    : balance?.savingsAmount == null
+                      ? 'Savings pocket not set (treated as R 0.00)'
+                      : 'Main account + savings pocket'}
+              </p>
+            </div>
+            <p className="text-base font-semibold tabular-nums text-stone-900">
+              {formatZAR((balance?.amount ?? 0) + (balance?.savingsAmount ?? 0))}
+            </p>
+          </div>
+
+          {balanceError && (
+            <p className="mt-2 text-sm text-red-700">{balanceError}</p>
+          )}
+          {balanceMessage && (
+            <p className="mt-2 text-sm text-emerald-700">{balanceMessage}</p>
+          )}
+        </section>
+
         {!isSupabaseConfigured && (
           <div className="mb-5">
             <MessageBox tone="warn">
@@ -867,6 +1097,103 @@ export default function App() {
               <RotateCcw className="h-4 w-4" />
               Undo
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Balance edit modal */}
+      {balanceModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/30 px-4 py-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Edit ${balanceTabLabel(balanceTab).toLowerCase()} balance`}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !balanceSaving) closeBalanceModal();
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-xl sm:p-6">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-stone-500">Money overview</p>
+                <h2 className="mt-1 text-lg font-semibold text-stone-900">
+                  {balanceTabLabel(balanceTab)} <span className="font-normal text-stone-500">· {selectedMonthLabel}</span>
+                </h2>
+                <p className="mt-1 text-sm text-stone-500">
+                  {getActiveBalanceValue(balanceTab) !== null && getActiveBalanceValue(balanceTab) !== undefined
+                    ? `Current balance: ${formatZAR(getActiveBalanceValue(balanceTab))}`
+                    : 'No balance saved for this month yet.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeBalanceModal}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-800"
+                aria-label="Close"
+                disabled={balanceSaving}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4">
+              <label htmlFor="balance-amount" className="block text-sm font-medium text-stone-800">
+                Amount (ZAR)
+              </label>
+              <div className="relative mt-1.5">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm font-medium text-stone-400">R</span>
+                <input
+                  id="balance-amount"
+                  type="text"
+                  inputMode="decimal"
+                  value={balanceInput}
+                  onChange={(e) => {
+                    setBalanceInput(e.target.value);
+                    if (balanceModalError) setBalanceModalError('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveBalance();
+                    }
+                    if (e.key === 'Escape' && !balanceSaving) closeBalanceModal();
+                  }}
+                  placeholder="0.00"
+                  className="min-h-[44px] w-full rounded-lg border border-stone-300 bg-white py-2.5 pl-8 pr-3 text-base text-stone-900 placeholder:text-stone-400 focus:border-[#2f6b4f] focus:outline-none focus:ring-2 focus:ring-[#2f6b4f]/20"
+                  autoFocus
+                />
+              </div>
+              <p className="mt-2 text-xs text-stone-500">
+                {balanceTab === 'savings'
+                  ? 'Enter the amount set aside in savings. This does not change the main account balance.'
+                  : 'Enter the amount currently in the main account. This is saved for this month only.'}
+              </p>
+            </div>
+
+            {balanceModalError && (
+              <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+                {balanceModalError}
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={closeBalanceModal}
+                disabled={balanceSaving}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 hover:bg-stone-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveBalance}
+                disabled={balanceSaving}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#2f6b4f] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#275a42] disabled:opacity-60"
+              >
+                {balanceSaving ? 'Saving...' : 'Save balance'}
+              </button>
+            </div>
           </div>
         </div>
       )}
