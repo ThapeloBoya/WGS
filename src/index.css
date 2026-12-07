@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    font-size: 16px;
+  }
+
+  body {
+    @apply text-stone-800 font-sans antialiased;
+    background-color: #f6f7f3;
+  }
+
+  * {
+    @apply border-stone-200;
+  }
+
+  button, select, input {
+    font: inherit;
+  }
+}
+
+@layer components {
+  .garden-bg {
+    background-color: #f6f7f3;
+    background-image:
+      radial-gradient(ellipse 900px 500px at -5% -10%, rgba(163, 190, 168, 0.28), transparent 70%),
+      radial-gradient(ellipse 700px 420px at 105% 0%, rgba(210, 220, 200, 0.35), transparent 68%),
+      radial-gradient(ellipse 600px 500px at 50% 110%, rgba(196, 210, 196, 0.2), transparent 70%),
+      linear-gradient(180deg, #f8f8f4 0%, #f3f6f1 45%, #f6f7f3 100%);
+  }
+
+  .garden-leaf {
+    position: absolute;
+    pointer-events: none;
+    color: #7f9a86;
+    opacity: 0.12;
+  }
+}
+
