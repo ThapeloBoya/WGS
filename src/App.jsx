@@ -16,7 +16,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { isSupabaseConfigured } from './lib/supabase';
-import { getCurrentMonthYear, formatMonthYear, monthKey, parseMonthKey, buildMonthOptions } from './lib/date';
+import { getPreviousMonthYear, formatMonthYear, monthKey, parseMonthKey, buildMonthOptions } from './lib/date';
 import { getBookCode, saveBookCode, clearBookCode } from './lib/bookCode';
 import {
   fetchCustomers,
@@ -60,8 +60,34 @@ function MessageBox({ tone = 'error', children }) {
   );
 }
 
+const SELECTED_MONTH_STORAGE_KEY = 'garden_payment_book_selected_month';
+
+function getInitialSelectedMonth() {
+  try {
+    const saved = localStorage.getItem(SELECTED_MONTH_STORAGE_KEY);
+    if (saved) {
+      const parsed = parseMonthKey(saved);
+      if (
+        parsed &&
+        Number.isInteger(parsed.month) &&
+        Number.isInteger(parsed.year) &&
+        parsed.month >= 1 &&
+        parsed.month <= 12 &&
+        parsed.year >= 2000 &&
+        parsed.year <= 2100
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  // Default to the previous calendar month (the payment period being tracked).
+  return getPreviousMonthYear();
+}
+
 export default function App() {
-  const [selected, setSelected] = useState(getCurrentMonthYear());
+  const [selected, setSelected] = useState(getInitialSelectedMonth);
   const [rows, setRows] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -390,6 +416,11 @@ export default function App() {
     setUndo(null);
     setRowError('');
     setSelected(next);
+    try {
+      localStorage.setItem(SELECTED_MONTH_STORAGE_KEY, monthKey(next.month, next.year));
+    } catch {
+      // ignore storage errors
+    }
     setMonthPickerOpen(false);
   };
 
@@ -530,7 +561,7 @@ export default function App() {
 
       <div className="relative z-10 mx-auto max-w-5xl px-4 py-4 sm:px-6 sm:py-6">
         {/* Header */}
-        <header className="mb-4 rounded-xl border border-stone-200/80 bg-white/75 px-4 py-4 shadow-[0_1px_2px_rgba(45,55,45,0.03)] backdrop-blur-sm sm:px-5">
+        <header className="relative z-20 mb-4 rounded-xl border border-stone-200/80 bg-white/75 px-4 py-4 shadow-[0_1px_2px_rgba(45,55,45,0.03)] backdrop-blur-sm sm:px-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
@@ -574,7 +605,7 @@ export default function App() {
               </div>
 
               {/* Month picker */}
-              <div className="relative" ref={monthPickerRef}>
+              <div className={`relative ${monthPickerOpen ? 'z-50' : 'z-10'}`} ref={monthPickerRef}>
                 <button
                   type="button"
                   onClick={() => setMonthPickerOpen((v) => !v)}
@@ -590,7 +621,7 @@ export default function App() {
                 </button>
 
                 {monthPickerOpen && (
-                  <div className="absolute right-0 z-30 mt-2 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-stone-200 bg-white p-4 shadow-lg">
+                  <div className="absolute right-0 z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-stone-200 bg-white p-4 shadow-lg">
                     <div className="mb-3 flex items-center justify-between gap-3">
                       <div>
                         <p className="text-sm font-semibold text-stone-900">Choose month</p>
@@ -623,7 +654,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={openManage}
-                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-stone-700 shadow-sm hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f6b4f]/30"
+                className="relative z-0 inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-stone-700 shadow-sm hover:bg-stone-50 hover:text-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f6b4f]/30"
                 aria-label="Manage customers"
                 title="Manage customers"
               >

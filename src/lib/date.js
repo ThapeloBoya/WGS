@@ -18,6 +18,12 @@ export function getCurrentMonthYear() {
   return { month: now.getMonth() + 1, year: now.getFullYear() };
 }
 
+export function getPreviousMonthYear() {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return { month: d.getMonth() + 1, year: d.getFullYear() };
+}
+
 export function getMonthName(month) {
   return MONTH_NAMES[month - 1] || '';
 }
